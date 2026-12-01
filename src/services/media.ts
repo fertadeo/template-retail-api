@@ -6,6 +6,94 @@ import { HttpError } from "../lib/http.js";
 import { nextId } from "../lib/ids.js";
 import type { ProductImage } from "../types.js";
 import { getDefaultComercioId } from "./comercios.js";
+import {
+  convertToWebp,
+  fenecwebpConvertConfigured,
+} from "./fenecwebp.client.js";
+
+const CONVERTIBLE_MIMES = new Set([
+  "image/jpeg",
+  "image/jpg",
+  "image/png",
+  "image/gif",
+  "image/bmp",
+  "image/tiff",
+  "image/webp",
+  "image/avif",
+]);
+
+function isConvertibleImage(mime: string, filename: string): boolean {
+  const m = (mime || "").toLowerCase().split(";")[0].trim();
+  if (m === "image/svg+xml") return false;
+  if (CONVERTIBLE_MIMES.has(m)) return true;
+  const ext = filename.split(".").pop()?.toLowerCase() || "";
+  return ["jpg", "jpeg", "png", "gif", "bmp", "tif", "tiff", "webp", "avif"].includes(
+    ext
+  );
+}
+
+function parseDataUrl(
+  dataUrl: string
+): { mime: string; buffer: Buffer } | null {
+  const m = /^data:([^;,]+)?(?:;charset=[^;,]+)?;base64,(.+)$/i.exec(dataUrl);
+  if (!m) return null;
+  try {
+    return {
+      mime: (m[1] || "application/octet-stream").trim(),
+      buffer: Buffer.from(m[2], "base64"),
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function maybeConvertFields(input: {
+  filename: string;
+  mime: string;
+  sizeBytes: number;
+  dataUrl: string | null;
+}): Promise<{
+  filename: string;
+  mime: string;
+  sizeBytes: number;
+  dataUrl: string | null;
+}> {
+  if (!fenecwebpConvertConfigured()) return input;
+  if (!input.dataUrl || !isConvertibleImage(input.mime, input.filename)) {
+    return input;
+  }
+  const parsed = parseDataUrl(input.dataUrl);
+  if (!parsed || parsed.buffer.length === 0) return input;
+  try {
+    const result = await convertToWebp({
+      buffer: parsed.buffer,
+      filename: input.filename,
+      mime: parsed.mime || input.mime,
+    });
+    return {
+      filename: result.filename,
+      mime: result.contentType,
+      sizeBytes: result.buffer.length,
+      dataUrl: `data:${result.contentType};base64,${result.buffer.toString("base64")}`,
+    };
+  } catch (err) {
+    console.error(
+      "[media] fenecwebp convert",
+      err instanceof Error ? err.message : err
+    );
+    return input;
+  }
+}
+
+function nextTitleAfterRename(
+  title: string,
+  oldFilename: string,
+  newFilename: string
+): string {
+  const t = (title || "").trim();
+  if (!t || t === oldFilename) return newFilename;
+  return t;
+}
 
 export type MediaKind = "image" | "attachment";
 
@@ -373,18 +461,29 @@ export async function createMedia(input: {
   isPrimary?: boolean;
   sortOrder?: number;
 }): Promise<MediaAsset> {
-  const filename = input.filename?.trim();
-  if (!filename) throw new HttpError(400, "El nombre de archivo es obligatorio.");
-  const mime = input.mime?.trim() || "application/octet-stream";
+  const rawFilename = input.filename?.trim();
+  if (!rawFilename) throw new HttpError(400, "El nombre de archivo es obligatorio.");
+  const sourceUrl = input.sourceUrl?.trim() || null;
+  const converted = await maybeConvertFields({
+    filename: rawFilename,
+    mime: input.mime?.trim() || "application/octet-stream",
+    sizeBytes: Math.max(0, Number(input.sizeBytes) || 0),
+    dataUrl: input.dataUrl ?? null,
+  });
+  const filename = converted.filename;
+  const mime = converted.mime;
+  const dataUrl = converted.dataUrl;
   const kind = kindFromMime(mime, input.kind);
   const comercioId =
     input.comercioId || (await getDefaultComercioId());
   const id = nextId("media");
   const uploadedAt = new Date().toISOString().slice(0, 10);
-  const title = input.title?.trim() || filename;
+  const title = nextTitleAfterRename(
+    input.title?.trim() || rawFilename,
+    rawFilename,
+    filename
+  );
   const productId = input.productId?.trim() || null;
-  const sourceUrl = input.sourceUrl?.trim() || null;
-  const dataUrl = input.dataUrl ?? null;
   if (!dataUrl && !sourceUrl) {
     throw new HttpError(400, "Se requiere dataUrl o sourceUrl.");
   }
@@ -431,7 +530,7 @@ export async function createMedia(input: {
       kind,
       filename,
       mime,
-      Math.max(0, Number(input.sizeBytes) || 0),
+      converted.sizeBytes,
       dataUrl,
       sourceUrl,
       title,

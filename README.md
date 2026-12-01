@@ -49,13 +49,37 @@ No se necesitan credenciales de tiendas externas ni `PUBLIC_BASE_URL`.
   cambiar de página no exige recalcularlos. Elegir un filtro de salud sí lo evalúa.
 - `GET /media?page=1&pageSize=24&kind=image&q=...`: metadatos y URLs sin base64.
   Contadores incluyen tamaño total registrado y archivos sin peso conocido.
-- `/media/:id/content`: originales autenticados; `?thumbnail=1` genera WebP local
+- `/media/:id/content`: archivo guardado autenticado; `?thumbnail=1` genera WebP local
   hasta 480×360 con Sharp. Caché de miniaturas acotada a 32 MiB, HTTP privada de
-  5 minutos. SVG/no convertibles usan el original; URLs remotas existentes se
+  5 minutos. SVG/no convertibles usan el archivo guardado; URLs remotas existentes se
   conservan y no se sincronizan.
 - `Server-Timing`: servicio, lecturas SQL, espera del pool, cantidad y preparación
   de respuesta. Logs `[catalog-read]` a partir de 500 ms con ruta, estado y bytes;
   sin credenciales ni cuerpos. Los tiempos SQL paralelos se suman.
+
+### Fotos en WebP (FenecWebP)
+
+Al crear un medio con foto raster (JPG, PNG, GIF, BMP, TIFF, WebP o AVIF),
+`createMedia` la convierte en el servidor con Fenec WebP: `POST /convert`,
+campo multipart `file`, `format=webp` y header `X-API-Key`. Cubre
+`POST /api/media`. SVG, adjuntos y altas que solo traen `sourceUrl` se guardan
+como llegaron. No se llama a `/convert/variants`.
+
+Si `FENECWEBP_ENABLED` no está activo, falta `FENECWEBP_API_KEY`, el servicio
+responde error o no contesta en 20 segundos, se guarda el archivo original y
+queda `[media] fenecwebp convert` en el log. La subida no falla por FenecWebP.
+
+```
+FENECWEBP_ENABLED=
+FENECWEBP_BASE_URL=
+FENECWEBP_API_KEY=
+```
+
+`FENECWEBP_BASE_URL` puede omitirse: el default es `https://webp.fenecstudio.com`.
+Fenec Admin inyecta las tres variables al provisionar la instancia. La key no
+se versiona. Esta API no llama a `/integrations/aurix` ni usa
+`FENECWEBP_PROVISIONER_SECRET`. `npm run test:fenecwebp` cubre la conversión y
+el fallback sin MySQL.
 
 Desplegar API y frontend de manera coordinada. Instalar dependencias de API para
 Sharp. Actualizar templates no modifica automáticamente instancias existentes.
